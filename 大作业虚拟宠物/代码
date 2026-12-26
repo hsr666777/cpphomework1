@@ -1,0 +1,394 @@
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+enum class Behavior { Sleep = 0, Eat = 1, Play = 2, Idle = 3 };
+
+// 一种行为的打分结果：分值越高越紧急。
+struct BehaviorScore {
+    Behavior behavior;
+    int score;
+    std::string reason;
+};
+
+class Pet {
+private:
+    std::string name;
+    int hunger = 50;  // 0 表示不饿，100 表示非常饿
+    int energy = 70;  // 0 表示精力耗尽，100 表示精力充足
+    int mood = 60;    // 0 表示心情差，100 表示心情好
+    int turn = 0;
+    Behavior behavior = Behavior::Idle;
+    std::string reason = "新宠物默认空闲";
+    std::vector<std::string> history;          // 行为记录
+    std::vector<BehaviorScore> lastScores;     // 最近一次的打分
+
+    static int limit(int value) {
+        return std::clamp(value, 0, 100);
+    }
+
+    static std::string behaviorName(Behavior value) {
+        switch (value) {
+        case Behavior::Sleep: return "睡觉";
+        case Behavior::Eat:   return "进食";
+        case Behavior::Play:  return "玩耍";
+        default:              return "空闲";
+        }
+    }
+
+    void clampAttributes() {
+        hunger = limit(hunger);
+        energy = limit(energy);
+        mood = limit(mood);
+    }
+
+    // 给四种行为打分：分值越高越紧急，优先级 睡觉 > 进食 > 玩耍 > 空闲。
+    // 睡觉的底分是 200，进食是 100，所以“又饿又困”时一定先选睡觉。
+    std::vector<BehaviorScore> scoreBehaviors() const {
+        std::vector<BehaviorScore> scores;
+        scores.push_back({ Behavior::Sleep, energy <= 20 ? 200 + (20 - energy) : 0,
+            energy <= 20 ? "精力不高于 20，疲劳优先" : "精力充足" });
+        scores.push_back({ Behavior::Eat, hunger >= 70 ? 100 + (hunger - 70) : 0,
+            hunger >= 70 ? "饥饿不低于 70" : "还不算太饿" });
+        scores.push_back({ Behavior::Play, mood <= 30 ? 50 + (30 - mood) : 0,
+            mood <= 30 ? "心情不高于 30" : "心情还不错" });
+        scores.push_back({ Behavior::Idle, 10, "各项属性处于普通范围" });
+        return scores;
+    }
+
+    static std::string scoreText(const std::vector<BehaviorScore>& scores) {
+        std::ostringstream out;
+        for (std::size_t i = 0; i < scores.size(); ++i) {
+            if (i) out << "、";
+            out << behaviorName(scores[i].behavior) << " " << scores[i].score;
+        }
+        return out.str();
+    }
+
+public:
+    explicit Pet(std::string petName) : name(std::move(petName)) {}
+
+    const std::string& getName() const { return name; }
+    int getHunger() const { return hunger; }
+    int getEnergy() const { return energy; }
+    int getMood() const { return mood; }
+    int getTurn() const { return turn; }
+    Behavior getBehavior() const { return behavior; }
+    const std::string& getReason() const { return reason; }
+    std::size_t getHistorySize() const { return history.size(); }
+
+    // 把宠物的全部状态拼成一个字符串，便于比较两个宠物是否完全一致。
+    std::string fingerprint() const {
+        std::ostringstream out;
+        out << name << '|' << hunger << '|' << energy << '|' << mood << '|'
+            << turn << '|' << static_cast<int>(behavior) << '|' << reason
+            << '|' << history.size();
+        for (const std::string& entry : history) {
+            out << '|' << entry;
+        }
+        return out.str();
+    }
+
+    void showStatus() const {
+        std::cout << "\n--- " << name << " 的状态 ---\n"
+            << "饥饿: " << hunger << "/100（越高越饿）\n"
+            << "精力: " << energy << "/100\n"
+            << "心情: " << mood << "/100\n"
+            << "回合: " << turn << "\n"
+            << "当前行为: " << behaviorName(behavior)
+            << "（" << reason << "）\n";
+        if (!lastScores.empty()) {
+            std::cout << "最近打分: " << scoreText(lastScores) << "\n";
+        }
+    }
+
+    void takeTurn(const std::string& userAction) {
+        // 用户操作的直接效果。
+        if (userAction == "喂食") {
+            hunger -= 30;
+            mood += 5;
+        }
+        else if (userAction == "玩耍") {
+            mood += 20;
+            energy -= 20;
+            hunger += 8;
+        }
+        else if (userAction == "休息") {
+            energy += 35;
+        }
+
+        // 每次喂食、玩耍或休息都推进一回合。
+        ++turn;
+        hunger += 5;
+        energy -= 5;
+        mood -= 2;
+        clampAttributes();  // 先把属性收进 0~100，保证打分用的都是有效值
+
+        // 给四种行为打分，选得分最高的一个；同分时按数组顺序取前者（睡觉优先）。
+        lastScores = scoreBehaviors();
+        const BehaviorScore* best = &lastScores[0];
+        for (const BehaviorScore& score : lastScores) {
+            if (score.score > best->score) {
+                best = &score;
+            }
+        }
+        behavior = best->behavior;
+        reason = best->reason;
+
+        // 宠物按选中的状态行动。
+        switch (behavior) {
+        case Behavior::Sleep:
+            energy += 15;
+            mood += 2;
+            hunger += 3;
+            break;
+        case Behavior::Eat:
+            hunger -= 15;
+            mood += 1;
+            break;
+        case Behavior::Play:
+            mood += 10;
+            energy -= 5;
+            hunger += 2;
+            break;
+        case Behavior::Idle:
+            energy += 2;
+            break;
+        }
+        clampAttributes();
+
+        std::ostringstream entry;
+        entry << "第 " << turn << " 回合：用户" << userAction
+            << "；宠物" << behaviorName(behavior)
+            << "（" << reason << "）；打分 " << scoreText(lastScores)
+            << "；饥饿 " << hunger
+            << "，精力 " << energy
+            << "，心情 " << mood;
+        history.push_back(entry.str());
+        std::cout << "\n" << history.back() << "\n";
+    }
+
+    void showHistory() const {
+        std::cout << "\n--- 行为记录 ---\n";
+        if (history.empty()) {
+            std::cout << "还没有行为记录。\n";
+            return;
+        }
+        for (const std::string& entry : history) {
+            std::cout << entry << '\n';
+        }
+    }
+
+    bool save(const std::string& fileName) const {
+        std::ofstream file(fileName);
+        if (!file) return false;
+
+        file << std::quoted(name) << '\n'
+            << hunger << ' ' << energy << ' ' << mood << ' ' << turn << ' '
+            << static_cast<int>(behavior) << ' ' << history.size() << '\n'
+            << std::quoted(reason) << '\n';
+        for (const std::string& entry : history) {
+            file << std::quoted(entry) << '\n';
+        }
+        return static_cast<bool>(file);
+    }
+
+    static bool load(const std::string& fileName, Pet& pet) {
+        std::ifstream file(fileName);
+        if (!file) return false;
+
+        std::string loadedName;
+        int loadedHunger, loadedEnergy, loadedMood, loadedTurn, loadedBehavior;
+        std::size_t historySize;
+        std::string loadedReason;
+        if (!(file >> std::quoted(loadedName)
+            >> loadedHunger >> loadedEnergy >> loadedMood >> loadedTurn
+            >> loadedBehavior >> historySize >> std::quoted(loadedReason))) {
+            return false;
+        }
+        // 对读入的数据做基本检查，避免损坏的存档把程序带进死循环或越界。
+        if (loadedBehavior < 0 || loadedBehavior > 3) return false;
+        if (historySize > 10000) return false;
+        if (loadedTurn < 0) return false;
+        if (loadedHunger < 0 || loadedHunger > 100) return false;
+        if (loadedEnergy < 0 || loadedEnergy > 100) return false;
+        if (loadedMood < 0 || loadedMood > 100) return false;
+
+        pet.name = loadedName;
+        pet.hunger = loadedHunger;
+        pet.energy = loadedEnergy;
+        pet.mood = loadedMood;
+        pet.turn = loadedTurn;
+        pet.behavior = static_cast<Behavior>(loadedBehavior);
+        pet.reason = loadedReason;
+        pet.history.clear();
+        pet.history.reserve(historySize);
+        for (std::size_t i = 0; i < historySize; ++i) {
+            std::string entry;
+            if (!(file >> std::quoted(entry))) return false;
+            pet.history.push_back(entry);
+        }
+        pet.lastScores.clear();
+        pet.clampAttributes();
+        return true;
+    }
+};
+
+static bool pass(bool condition, const std::string& what) {
+    std::cout << (condition ? "  [通过] " : "  [失败] ") << what << "\n";
+    return condition;
+}
+
+// 验收演示：用固定的初始状态和操作序列跑一遍，检查题目要求的几项内容。
+void runAcceptance() {
+    bool allOk = true;
+    std::vector<std::pair<std::string, bool>> results;
+    auto check = [&results](bool condition, const std::string& what) {
+        results.push_back({ what, condition });
+        return pass(condition, what);
+    };
+
+    std::cout << "\n========== 验收演示（初始状态固定、操作顺序固定）==========\n";
+
+    std::cout << "\n【场景 1】连续喂食 5 次，检查饥饿值是否停在下限 0\n";
+    {
+        Pet p("测试宠物");
+        for (int i = 0; i < 5; ++i) p.takeTurn("喂食");
+        p.showStatus();
+        allOk = check(p.getHunger() == 0, "场景1：连续喂食后饥饿值停在下限 0") && allOk;
+    }
+
+    std::cout << "\n【场景 2】又饿又困：连续玩耍，直到精力不高于 20 且饥饿不低于 70\n";
+    {
+        Pet p("测试宠物");
+        int guard = 0;
+        while ((p.getEnergy() > 20 || p.getHunger() < 70) && guard < 50) {
+            p.takeTurn("玩耍");
+            ++guard;
+        }
+        p.showStatus();
+        allOk = check(p.getEnergy() <= 20 && p.getHunger() >= 70, "场景2：同时出现疲劳与饥饿")
+            && allOk;
+        allOk = check(p.getBehavior() == Behavior::Sleep, "场景2：疲劳优先，选择睡觉") && allOk;
+    }
+
+    std::cout << "\n【场景 3】属性上限：连续休息，检查精力是否停在上限 100\n";
+    {
+        Pet p("测试宠物");
+        for (int i = 0; i < 4; ++i) p.takeTurn("休息");
+        p.showStatus();
+        allOk = check(p.getEnergy() == 100, "场景3：精力值停在上限 100") && allOk;
+    }
+
+    std::cout << "\n【场景 4】存档与读档：保存后读取到另一只宠物，比较全部状态\n";
+    {
+        Pet a("存档测试宠物");
+        a.takeTurn("玩耍");
+        a.takeTurn("喂食");
+        a.takeTurn("休息");
+        const std::string fileName = "pet_acceptance.txt";
+        bool saved = a.save(fileName);
+        Pet b("占位名字");
+        bool loaded = Pet::load(fileName, b);
+        std::remove(fileName.c_str());
+        allOk = check(saved && loaded, "场景4：存档写入成功、读档成功") && allOk;
+        allOk = check(a.fingerprint() == b.fingerprint(), "场景4：读档后属性与记录完全一致") && allOk;
+        b.showStatus();
+    }
+
+    std::cout << "\n【场景 5】一致性：相同初始状态 + 相同操作顺序，跑两遍比较结果\n";
+    {
+        const std::vector<std::string> actions = { "玩耍", "喂食", "玩耍", "休息", "玩耍", "喂食" };
+        Pet a("一致性宠物");
+        Pet b("一致性宠物");
+        for (const std::string& action : actions) a.takeTurn(action);
+        for (const std::string& action : actions) b.takeTurn(action);
+        allOk = check(a.fingerprint() == b.fingerprint(), "场景5：两次运行的结果完全一致") && allOk;
+    }
+
+    std::cout << "\n---------- 验收汇总 ----------\n";
+    for (const auto& item : results) {
+        std::cout << (item.second ? "[通过] " : "[失败] ") << item.first << "\n";
+    }
+    std::cout << "验收结论: " << (allOk ? "全部通过" : "存在失败项") << "\n";
+}
+
+int main() {
+    const std::string saveFile = "pet_save.txt";
+    Pet pet("小宠物");
+    std::ifstream existingSave(saveFile);
+
+    if (existingSave.good()) {
+        int choice = 0;
+        std::cout << "发现已有存档：\n1. 继续上次游戏\n2. 创建新宠物\n请选择: ";
+        if (!(std::cin >> choice)) return 0;
+
+        if (choice == 1) {
+            if (Pet::load(saveFile, pet)) {
+                std::cout << "已读取存档。\n";
+            }
+            else {
+                std::cout << "存档读取失败，将创建一只新宠物。\n";
+                std::string petName;
+                std::cout << "请输入宠物名字: ";
+                std::cin >> std::ws;
+                std::getline(std::cin, petName);
+                if (petName.empty()) petName = "小宠物";
+                pet = Pet(petName);
+            }
+        }
+        else {
+            std::string petName;
+            std::cout << "请输入宠物名字: ";
+            std::cin >> std::ws;
+            std::getline(std::cin, petName);
+            if (petName.empty()) petName = "小宠物";
+            pet = Pet(petName);
+        }
+    }
+    else {
+        std::string petName;
+        std::cout << "创建一只宠物。请输入名字: ";
+        std::getline(std::cin >> std::ws, petName);
+        if (petName.empty()) petName = "小宠物";
+        pet = Pet(petName);
+    }
+
+    while (true) {
+        std::cout << "\n1. 喂食  2. 玩耍  3. 休息  4. 查看状态  5. 查看记录  6. 验收演示  0. 保存并退出\n"
+            << "请选择: ";
+        int choice;
+        if (!(std::cin >> choice)) {
+            std::cin.clear();
+            std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            std::cout << "请输入菜单中的数字。\n";
+            continue;
+        }
+
+        switch (choice) {
+        case 1: pet.takeTurn("喂食"); pet.save(saveFile); break;
+        case 2: pet.takeTurn("玩耍"); pet.save(saveFile); break;
+        case 3: pet.takeTurn("休息"); pet.save(saveFile); break;
+        case 4: pet.showStatus(); break;
+        case 5: pet.showHistory(); break;
+        case 6: runAcceptance(); break;
+        case 0:
+            if (pet.save(saveFile)) {
+                std::cout << "游戏已保存到 " << saveFile << "。下次启动可继续。\n";
+            }
+            else {
+                std::cout << "保存失败。\n";
+            }
+            return 0;
+        default:
+            std::cout << "无效选项，请重新输入。\n";
+        }
+    }
+}
