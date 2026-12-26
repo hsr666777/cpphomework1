@@ -1,0 +1,413 @@
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+enum class Behavior { Sleep, Eat, Play, Idle };
+enum class Action { Feed, Play, Rest, Automatic };
+
+constexpr std::size_t MAX_HISTORY = 10000;
+constexpr std::size_t MAX_PETS = 10000;
+
+class Pet {
+private:
+    std::string name;
+    int hunger = 50;  // 越高越饿
+    int energy = 70;  // 越高越有精力
+    int mood = 60;    // 越高越开心
+    int turn = 0;
+    Behavior behavior = Behavior::Idle;
+    std::string reason = "刚创建，默认空闲";
+    bool displayScores = false;
+    bool automatic = false;
+    std::vector<std::string> history;
+
+    void clampAttributes() {
+        hunger = std::clamp(hunger, 0, 100);
+        energy = std::clamp(energy, 0, 100);
+        mood = std::clamp(mood, 0, 100);
+    }
+
+    std::string behaviorMessage() const {
+        switch (behavior) {
+        case Behavior::Sleep: return name + " 正在睡觉";
+        case Behavior::Eat:   return name + " 饿了，正在进食";
+        case Behavior::Play:  return name + " 正在玩耍";
+        default:              return name + " 正在空闲";
+        }
+    }
+
+    // 分数区间对应原来的优先级，数组顺序与 Behavior 一致。
+    std::array<int, 4> getScores() const {
+        return {
+            energy <= 20 ? 300 + (20 - energy) : 0,
+            hunger >= 70 ? 200 + (hunger - 70) : 0,
+            mood <= 30 ? 100 + (30 - mood) : 0,
+            1
+        };
+    }
+
+    static std::string scoreText(const std::array<int, 4>& scores) {
+        std::ostringstream out;
+        out << "睡觉 " << scores[0] << "，进食 " << scores[1]
+            << "，玩耍 " << scores[2] << "，空闲 " << scores[3];
+        return out.str();
+    }
+
+    void showCurrentScores() const {
+        std::cout << name << " 当前行为评分 " << scoreText(getScores()) << "\n";
+    }
+
+    void chooseBehavior(const std::array<int, 4>& scores) {
+        if (automatic) {
+            // 分数相同时，依次优先选择睡觉、进食、玩耍、空闲。
+            int best = 0;
+            for (int i = 1; i < 4; ++i) {
+                if (scores[i] > scores[best]) best = i;
+            }
+            behavior = static_cast<Behavior>(best);
+            reason = "自动选择最高分行为，得分 " + std::to_string(scores[best]);
+        }
+        else if (energy <= 20) {
+            behavior = Behavior::Sleep;
+            reason = "精力不高于 20，疲劳优先";
+        }
+        else if (hunger >= 70) {
+            behavior = Behavior::Eat;
+            reason = "饥饿不低于 70";
+        }
+        else if (mood <= 30) {
+            behavior = Behavior::Play;
+            reason = "心情不高于 30";
+        }
+        else {
+            behavior = Behavior::Idle;
+            reason = "各项属性处于普通范围";
+        }
+    }
+
+    void performBehavior() {
+        switch (behavior) {
+        case Behavior::Sleep:
+            energy += 15;
+            mood += 2;
+            hunger += 3;
+            break;
+        case Behavior::Eat:
+            hunger -= 15;
+            mood += 1;
+            break;
+        case Behavior::Play:
+            mood += 10;
+            energy -= 5;
+            hunger += 2;
+            break;
+        case Behavior::Idle:
+            energy += 2;
+            break;
+        }
+        clampAttributes();
+    }
+
+public:
+    explicit Pet(std::string petName) : name(std::move(petName)) {}
+
+    const std::string& getName() const { return name; }
+    bool isAutomatic() const { return automatic; }
+
+    void toggleScores() {
+        displayScores = !displayScores;
+        std::cout << "显示评分已" << (displayScores ? "开启" : "关闭") << "。\n";
+        if (displayScores) showCurrentScores();
+    }
+
+    void toggleAutomatic() {
+        automatic = !automatic;
+        std::cout << "自动系统已" << (automatic ? "开启" : "关闭") << "。\n";
+        if (automatic) {
+            std::cout << "每回合按最高分选择行为。可单独开启显示评分。\n";
+            if (displayScores) showCurrentScores();
+        }
+    }
+
+    void showStatus() const {
+        std::cout << "\n--- " << name << " 的状态 ---\n"
+            << "回合 " << turn << "，饥饿 " << hunger
+            << "，精力 " << energy << "，心情 " << mood << "\n"
+            << behaviorMessage() << "（" << reason << "）\n"
+            << "显示评分 " << (displayScores ? "开" : "关")
+            << "，自动 " << (automatic ? "开" : "关") << "\n";
+        if (displayScores) showCurrentScores();
+    }
+
+    void takeTurn(Action action) {
+        std::string actionName;
+        switch (action) {
+        case Action::Feed:
+            actionName = "喂食";
+            hunger -= 30;
+            mood += 5;
+            break;
+        case Action::Play:
+            actionName = "玩耍";
+            mood += 20;
+            energy -= 20;
+            hunger += 8;
+            break;
+        case Action::Rest:
+            actionName = "休息";
+            energy += 35;
+            break;
+        case Action::Automatic:
+            if (!automatic) return;
+            actionName = "自动推进";
+            break;
+        }
+
+        // 时间推进一回合，再根据属性选择行为。
+        if (turn < std::numeric_limits<int>::max()) ++turn;
+        hunger += 5;
+        energy -= 5;
+        mood -= 2;
+        clampAttributes();
+
+        const auto scores = getScores();
+        chooseBehavior(scores);
+        performBehavior();
+
+        std::ostringstream entry;
+        entry << "第 " << turn << " 回合，" << actionName << "，"
+            << behaviorMessage() << "（" << reason << "），饥饿 "
+            << hunger << "，精力 " << energy << "，心情 " << mood;
+        if (displayScores) {
+            entry << "，选择前评分 " << scoreText(scores);
+            std::cout << "选择前评分 " << scoreText(scores) << "\n";
+        }
+        if (history.size() == MAX_HISTORY) history.erase(history.begin());
+        history.push_back(entry.str());
+        showStatus();
+    }
+
+    void showHistory() const {
+        std::cout << "\n--- " << name << " 的行为记录 ---\n";
+        if (history.empty()) std::cout << "还没有行为记录。\n";
+        for (const auto& entry : history) std::cout << entry << '\n';
+    }
+
+    void write(std::ostream& out) const {
+        out << std::quoted(name) << '\n'
+            << hunger << ' ' << energy << ' ' << mood << ' ' << turn << ' '
+            << static_cast<int>(behavior) << ' ' << history.size() << '\n'
+            << std::quoted(reason) << '\n';
+        for (const auto& entry : history) out << std::quoted(entry) << '\n';
+        out << displayScores << ' ' << automatic << '\n';
+    }
+
+    // legacy 为 true 时，可读取旧版 pet_save.txt。
+    static bool read(std::istream& in, Pet& pet, bool legacy = false) {
+        std::string name, reason;
+        int hunger, energy, mood, turn, behavior;
+        std::size_t count;
+        if (!(in >> std::quoted(name) >> hunger >> energy >> mood >> turn
+            >> behavior >> count >> std::quoted(reason))) return false;
+        if (name.empty() || behavior < 0 || behavior > 3 || turn < 0 ||
+            hunger < 0 || hunger > 100 || energy < 0 || energy > 100 ||
+            mood < 0 || mood > 100 || count > MAX_HISTORY) return false;
+
+        Pet loaded(name);
+        loaded.hunger = hunger;
+        loaded.energy = energy;
+        loaded.mood = mood;
+        loaded.turn = turn;
+        loaded.behavior = static_cast<Behavior>(behavior);
+        loaded.reason = reason;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::string entry;
+            if (!(in >> std::quoted(entry))) return false;
+            loaded.history.push_back(entry);
+        }
+        if (!legacy && !(in >> loaded.displayScores >> loaded.automatic)) return false;
+        pet = std::move(loaded);
+        return true;
+    }
+};
+
+const std::string SAVE_FILE = "pets_save.txt";
+
+bool savePets(const std::vector<Pet>& pets) {
+    const std::string temporaryFile = SAVE_FILE + ".tmp";
+    std::ofstream out(temporaryFile);
+    if (!out) return false;
+    out << "PET_STORE_V1 " << pets.size() << '\n';
+    for (const auto& pet : pets) pet.write(out);
+    out.close();
+    if (out.fail()) return false;
+    // 完整写入后再替换正式存档。
+    std::error_code error;
+    std::filesystem::rename(temporaryFile, SAVE_FILE, error);
+    if (error) {
+        std::filesystem::remove(temporaryFile, error);
+        return false;
+    }
+    return true;
+}
+
+void saveProgress(const std::vector<Pet>& pets) {
+    if (!savePets(pets)) std::cout << "自动保存失败，请检查存档目录。\n";
+}
+
+bool loadPets(std::vector<Pet>& pets) {
+    std::ifstream in(SAVE_FILE);
+    if (in) {
+        std::string version;
+        std::size_t count;
+        if (!(in >> version >> count) || version != "PET_STORE_V1" || count > MAX_PETS)
+            return false;
+        std::vector<Pet> loaded;
+        for (std::size_t i = 0; i < count; ++i) {
+            Pet pet("");
+            if (!Pet::read(in, pet)) return false;
+            loaded.push_back(std::move(pet));
+        }
+        pets = std::move(loaded);
+        return true;
+    }
+
+    // 还没有新版存档时，尝试读取旧版的单宠物存档。
+    std::ifstream oldFile("pet_save.txt");
+    if (oldFile) {
+        Pet pet("");
+        if (!Pet::read(oldFile, pet, true)) return false;
+        pets.push_back(std::move(pet));
+    }
+    return true;
+}
+
+int findPet(const std::vector<Pet>& pets, const std::string& name) {
+    for (std::size_t i = 0; i < pets.size(); ++i) {
+        if (pets[i].getName() == name) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int readChoice() {
+    std::string line;
+    if (!std::getline(std::cin, line)) return -1;
+    std::istringstream input(line);
+    int choice;
+    char extra;
+    if (!(input >> choice) || choice < 0 || (input >> extra)) return -2;
+    return choice;
+}
+
+int main() {
+    std::vector<Pet> pets;
+    if (!loadPets(pets)) {
+        std::cout << "存档读取失败，请检查存档文件。\n";
+        return 1;
+    }
+
+    while (true) {
+        std::cout << "\n1. 创建宠物  2. 按名字读取  0. 保存并退出\n请选择: ";
+        int choice = readChoice();
+        if (choice == 0 || choice == -1) {
+            if (!savePets(pets)) std::cout << "保存失败。\n";
+            return 0;
+        }
+        if (choice != 1 && choice != 2) {
+            std::cout << "请输入菜单中的数字。\n";
+            continue;
+        }
+
+        if (choice == 2) {
+            if (pets.empty()) {
+                std::cout << "还没有宠物存档。\n";
+                continue;
+            }
+            std::cout << "已有宠物：";
+            for (const auto& pet : pets) std::cout << pet.getName() << "  ";
+            std::cout << "\n";
+        }
+        std::string name;
+        bool cancelled = false;
+        while (true) {
+            std::cout << (choice == 1 ? "请输入宠物名字（0 取消）: " : "请输入宠物名字: ");
+            if (!std::getline(std::cin, name)) {
+                saveProgress(pets);
+                return 0;
+            }
+            const auto first = name.find_first_not_of(" \t\r");
+            if (first == std::string::npos) {
+                std::cout << "名字不能为空，请重新输入。\n";
+                continue;
+            }
+            const auto last = name.find_last_not_of(" \t\r");
+            name = name.substr(first, last - first + 1);
+            if (choice == 1 && name == "0") cancelled = true;
+            break;
+        }
+        if (cancelled) continue;
+        int index = findPet(pets, name);
+        if (choice == 1) {
+            if (index != -1) {
+                std::cout << "这个名字已存在，请按名字读取或换一个名字。\n";
+                continue;
+            }
+            if (pets.size() >= MAX_PETS) {
+                std::cout << "宠物数量已达到上限。\n";
+                continue;
+            }
+            pets.emplace_back(name);
+            index = static_cast<int>(pets.size()) - 1;
+            saveProgress(pets);
+        }
+        else if (index == -1) {
+            std::cout << "没有找到这个名字的宠物。\n";
+            continue;
+        }
+
+        Pet& pet = pets[index];
+        pet.showStatus();
+        while (true) {
+            std::cout << "\n1. 喂食  2. 玩耍  3. 休息";
+            if (pet.isAutomatic()) std::cout << "  4. 自动推进一回合";
+            std::cout << "\n5. 开关显示评分  6. 开关自动  7. 查看记录"
+                << "  8. 保存并切换宠物  0. 保存并退出\n请选择: ";
+            int operation = readChoice();
+            switch (operation) {
+            case 1: pet.takeTurn(Action::Feed); break;
+            case 2: pet.takeTurn(Action::Play); break;
+            case 3: pet.takeTurn(Action::Rest); break;
+            case 4:
+                if (pet.isAutomatic()) pet.takeTurn(Action::Automatic);
+                else std::cout << "请先开启自动系统。\n";
+                break;
+            case 5: pet.toggleScores(); break;
+            case 6: pet.toggleAutomatic(); break;
+            case 7: pet.showHistory(); break;
+            case 8:
+                std::cout << (savePets(pets) ? "已保存。\n" : "保存失败。\n");
+                break;
+            case 0:
+            case -1:
+                if (!savePets(pets)) std::cout << "保存失败。\n";
+                return 0;
+            default: std::cout << "请输入菜单中的数字。\n";
+            }
+            if ((operation >= 1 && operation <= 3) ||
+                (operation == 4 && pet.isAutomatic()) ||
+                operation == 5 || operation == 6) {
+                saveProgress(pets);
+            }
+            if (operation == 8) break;
+        }
+    }
+}
+
